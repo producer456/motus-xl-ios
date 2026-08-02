@@ -91,8 +91,10 @@ final class MoveDriver {
     // MARK: - Pad bank
     //
     // The XL's grid is 8×8 and the Move's is 4×8, so the Move shows FOUR of the
-    // XL's eight rows and the Up/Down arrows page between them. Which half is
-    // showing is not cosmetic — it changes what every pad means:
+    // XL's eight rows and **Shift + Up/Down** pages between them. (The bank sits
+    // under Shift so the bare arrows can stay the XL's +/− — a control that is
+    // 1:1 can mirror its LED from the panel, and one that isn't cannot.) Which
+    // half is showing is not cosmetic — it changes what every pad means:
     //
     //   * SESSION — tracks 1–4 (upper) or 5–8 (lower). Columns are the 8 scenes.
     //   * NOTE    — the melodic grid's upper or lower two octaves.
@@ -263,14 +265,12 @@ final class MoveDriver {
         case B.sampling: brain.button("sample", down: down)
         case B.left:     brain.button("left", down: down)
         case B.right:    brain.button("right", down: down)
-        // Up/Down page the pad bank; under Shift they are the XL's −/+ (octave
-        // on a synth track, kit page on a drum track).
+        // Up/Down ARE the XL's +/− — a straight 1:1 map, so their LEDs can mirror
+        // the panel's. The pad bank lives on Shift+them (see setBank).
         case B.up:
-            if shiftHeld { brain.button("plus", down: down) }
-            else if down { setBank(0) }
+            if shiftHeld { if down { setBank(0) } } else { brain.button("plus", down: down) }
         case B.down:
-            if shiftHeld { brain.button("minus", down: down) }
-            else if down { setBank(4) }
+            if shiftHeld { if down { setBank(4) } } else { brain.button("minus", down: down) }
         // Menu is the mode key: tap cycles session/note (and HOLD previews the
         // other mode, which the Brain handles off the same press); Shift+Menu is
         // Back, since the Move has no separate Back in the published table.
@@ -305,6 +305,18 @@ final class MoveDriver {
     private var lastPad: [UInt8: UInt8] = [:]
     private var lastCC: [UInt8: UInt8] = [:]
 
+    /// Move button CC → the XL button whose lit state it mirrors. Every entry is
+    /// a 1:1 control map, so the LED can be taken verbatim; Up/Down carry the
+    /// XL's +/− here, and the pad bank rides Shift on them precisely so these
+    /// stay honest.
+    private static let ledMirror: [(UInt8, String)] = [
+        (B.play, "play"), (B.rec, "record"), (B.loop, "loop"), (B.mute, "mute"),
+        (B.copy, "copy"), (B.delete, "delete"), (B.undo, "undo"),
+        (B.capture, "capture"), (B.sampling, "sample"), (B.shift, "shift"),
+        (B.left, "left"), (B.right, "right"),
+        (B.up, "plus"), (B.down, "minus"), (B.menu, "note"),
+    ]
+
     private static let buttonCCs: [UInt8] = [
         B.shift, B.menu, B.capture, B.down, B.up, B.undo, B.loop, B.copy,
         B.left, B.right, B.play, B.rec, B.mute, B.sampling, B.delete,
@@ -327,29 +339,14 @@ final class MoveDriver {
             let rgb = brain.noteColors[Brain.stepNote(i)] ?? .zero
             light(Self.seqRow.lowerBound + UInt8(i), Self.brightness(rgb))
         }
-        // Buttons — the Brain already publishes 0…127 levels for its own panel.
-        func level(_ id: String) -> UInt8 {
-            UInt8(max(0, min(127, brain.ccLeds[Brain.buttonCC[id] ?? -1] ?? 0)))
+        // Buttons — every one of these is a straight mirror of the level the
+        // Brain publishes for its OWN panel, so a button on the Move and the
+        // same button on screen are always lit the same. `ccLeds` is the single
+        // source of truth for both (the on-screen FunctionButton reads it too),
+        // which is what keeps them from drifting apart.
+        for (cc, id) in Self.ledMirror {
+            setCC(cc, UInt8(max(0, min(127, brain.ccLeds[Brain.buttonCC[id] ?? -1] ?? 0))))
         }
-        setCC(B.play, level("play"))
-        setCC(B.rec, level("record"))
-        setCC(B.loop, level("loop"))
-        setCC(B.mute, level("mute"))
-        setCC(B.copy, level("copy"))
-        setCC(B.delete, level("delete"))
-        setCC(B.undo, level("undo"))
-        setCC(B.capture, level("capture"))
-        setCC(B.sampling, level("sample"))
-        setCC(B.shift, level("shift"))
-        setCC(B.left, level("left"))
-        setCC(B.right, level("right"))
-        setCC(B.menu, level("note"))
-        // Up/Down carry the BANK, not the XL's ±: bright on the half that is
-        // showing, so the grid's meaning is readable off the surface. Locked
-        // (drum layout) dims both, since paging does nothing there.
-        let locked = brain.drumPadLayout
-        setCC(B.up, locked ? 8 : (effectiveBankTop == 0 ? 127 : 24))
-        setCC(B.down, locked ? 8 : (effectiveBankTop == 4 ? 127 : 24))
         // Track buttons follow the bank, so the four lit buttons are always the
         // four tracks whose clips are on the grid.
         for i in 0..<4 {

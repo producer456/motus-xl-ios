@@ -163,6 +163,7 @@ final class MoveDriver {
                 lastPad.removeAll(); lastCC.removeAll()
                 brain?.surfaceChanged("MOVE", connected: true)
                 bootSplash()
+                startKeepAlive()
             }
             refresh()
         } else if connected {
@@ -170,9 +171,44 @@ final class MoveDriver {
             connected = false
             claimedSource = nil
             shiftHeld = false
+            stopKeepAlive()
             lastPad.removeAll(); lastCC.removeAll()
             brain?.surfaceChanged("MOVE", connected: false)
         }
+    }
+
+    // MARK: - Keep-alive
+    //
+    // **The Move clears its own LEDs after a few seconds of host silence** — in
+    // Live control mode it expects the host to keep painting the surface, and
+    // Live does. We do not: `refresh()` is driven off the Brain's state changes
+    // (`refreshLeds`), which don't fire at all while the app sits idle, and even
+    // when they do the per-LED diff cache suppresses anything that hasn't
+    // changed. So the surface lit up correctly on connect and then went dark,
+    // and only whatever the next state change touched came back — briefly,
+    // until that timed out too.
+    //
+    // The fix is to re-assert the whole frame on a timer. The diff cache is
+    // dropped first, because its entire premise — "the device still shows what
+    // we last sent" — is what turned out to be false.
+    private var keepAlive: DispatchSourceTimer?
+
+    private func startKeepAlive() {
+        stopKeepAlive()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.connected else { return }
+            self.lastPad.removeAll(); self.lastCC.removeAll()
+            self.refresh()
+        }
+        timer.resume()
+        keepAlive = timer
+    }
+
+    private func stopKeepAlive() {
+        keepAlive?.cancel()
+        keepAlive = nil
     }
 
     /// Sweep the grid once so a successful connection is visible rather than
@@ -185,6 +221,7 @@ final class MoveDriver {
 
     func powerDark() {
         guard connected else { return }
+        stopKeepAlive()          // a dark panel must STAY dark, not get repainted
         for n in Self.padLow...Self.padHigh { send([0x90, n, 0]) }
         for n in Self.seqRow { send([0x90, n, 0]) }
         for cc in Self.buttonCCs { send([0xB0, cc, 0]) }
@@ -327,6 +364,8 @@ final class MoveDriver {
 
     func refresh() {
         guard connected, let brain, brain.poweredOn else { return }
+        // Powering back on restarts the repaint timer that powerDark stopped.
+        if keepAlive == nil { startKeepAlive() }
 
         // Setup → MOVE PAL hands the grid to the palette probe (see below).
         let sweep = brain.movePaletteSweep

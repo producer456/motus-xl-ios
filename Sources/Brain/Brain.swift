@@ -46,12 +46,23 @@ final class Brain: ObservableObject {
     let midi = MIDIManager()
     private(set) var launchkey: LaunchkeyDriver?
     private(set) var launchpad: LaunchpadDriver?
+    private(set) var move: MoveDriver?
     var isRecording: Bool { recording }
     var isSessionMode: Bool { mode == .session }
+    /// True while the pad grid is showing the DRUM layout, which the XL draws on
+    /// the bottom 4 rows only (the top 4 are inert). The Move's 4×8 grid maps
+    /// exactly onto it, so `MoveDriver` locks its bank there.
+    var drumPadLayout: Bool { mode == .note && song.tracks[song.selectedTrack].kind == .drum }
     /// Published hardware-surface state: the phone UI docks into a big-screen
     /// layout when the grid/keys are covered by hardware.
     @Published var launchpadOn = false
     @Published var launchkeyOn = false
+    @Published var moveOn = false
+    /// Which parts of the panel hardware has taken over. The Move is a whole
+    /// instrument's worth of surface — grid AND encoders AND transport — so it
+    /// counts on both sides.
+    var padSurfaceOn: Bool { launchpadOn || moveOn }
+    var encoderSurfaceOn: Bool { launchkeyOn || moveOn }
     /// Dock view (phone + full hardware rig) reads these to decide whether
     /// the big dot-matrix screen or the color dashboard is showing.
     var menuOpen: Bool { menu != .none }
@@ -249,10 +260,19 @@ final class Brain: ObservableObject {
         let pad = LaunchpadDriver(midi: midi)
         pad.brain = self
         launchpad = pad
+        // Ableton Move in Live control mode — the closest thing to a native
+        // panel for this app (see MoveDriver). No handshake, stock device.
+        let mv = MoveDriver(midi: midi)
+        mv.brain = self
+        move = mv
         midi.onMessage = { [weak self] message, source in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if LaunchkeyDriver.matches(source) {
+                if MoveDriver.matches(source) {
+                    // The Move speaks on four ports with identical traffic; the
+                    // driver claims exactly one by first speaker.
+                    self.move?.handle(message, source: source)
+                } else if LaunchkeyDriver.matches(source) {
                     let isDAW = source.localizedCaseInsensitiveContains("daw")
                     self.launchkey?.handle(message, isDAWPort: isDAW)
                 } else if LaunchpadDriver.matches(source) {
@@ -284,6 +304,7 @@ final class Brain: ObservableObject {
                 guard let self else { return }
                 self.launchkey?.connectIfPresent()
                 self.launchpad?.connectIfPresent()
+                self.move?.connectIfPresent()
                 // Plug-in feedback without menu digging: flash the port list
                 // whenever it changes (key for on-device MIDI debugging).
                 let names = self.midi.sourceNames.filter { !$0.localizedCaseInsensitiveContains("network") }
@@ -300,6 +321,7 @@ final class Brain: ObservableObject {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-hwsim") { launchpadOn = true }   // pad-only deck
         if args.contains("-hwsim2") { launchpadOn = true; launchkeyOn = true }
+        if args.contains("-hwsim3") { moveOn = true }       // Move = full rig
         refresh()
     }
 
@@ -462,7 +484,7 @@ final class Brain: ObservableObject {
     private var track: Track { song.tracks[song.selectedTrack] }
     private var trackColor: SIMD3<Double> { Self.trackColors[song.selectedTrack] }
 
-    private func showOverlay(_ title: String, _ value: Double, _ label: String) {
+    func showOverlay(_ title: String, _ value: Double, _ label: String) {
         overlay = (title, value, label)
         overlayCompact = false
         overlayUntil = Date().addingTimeInterval(1.0)
@@ -1836,6 +1858,7 @@ final class Brain: ObservableObject {
         poweredOn = false
         launchkey?.powerDark()
         launchpad?.powerDark()
+        move?.powerDark()
         displayImage = nil          // OLED dark
         noteColors = [:]            // every LED off
         noteChannels = [:]
@@ -2583,6 +2606,7 @@ final class Brain: ObservableObject {
     func surfaceChanged(_ name: String, connected: Bool) {
         if name.hasPrefix("LAUNCHPAD") { launchpadOn = connected }
         if name.hasPrefix("LAUNCHKEY") { launchkeyOn = connected }
+        if name.hasPrefix("MOVE") { moveOn = connected }
         guard poweredOn else { return }
         showOverlay(name, connected ? 1 : 0, connected ? "CONNECTED" : "DISCONNECTED")
     }
@@ -3408,6 +3432,7 @@ final class Brain: ObservableObject {
         ccLeds = ccs
         launchkey?.refresh()
         launchpad?.refresh()
+        move?.refresh()
     }
 
     // MARK: - Control id maps (shared with the panel views)

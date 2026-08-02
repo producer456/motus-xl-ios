@@ -20,6 +20,7 @@
 		8091933DFB5E8F12B24F9A40 /* DrumKits in Resources */ = {isa = PBXBuildFile; fileRef = 0D7FBAA5D3C4CA8469CFF59F /* DrumKits */; };
 		8C981161AF44A72E44548E85 /* Controls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6184528C9A23E194877EED2 /* Controls.swift */; };
 		96E7988C03414D52CBDF1D51 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E3CD41A32324F817D29087B9 /* Assets.xcassets */; };
+		9A2F066B56B7B7A8C1EF7044 /* MoveDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91A39F23D2E9B0FF69B23530 /* MoveDriver.swift */; };
 		B946FE5EE097B6D1CBDA7877 /* Brain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80E01276A221700CB413E8D4 /* Brain.swift */; };
 		BD8D13538DFDC4113ECA30A5 /* MotusApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2659C7694CA879D972213DB0 /* MotusApp.swift */; };
 		C9933EA3FD894CF8353955B0 /* Screen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FC37DD6B3097242BA7CCF7C /* Screen.swift */; };
@@ -44,6 +45,7 @@
 		80E01276A221700CB413E8D4 /* Brain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Brain.swift; sourceTree = "<group>"; };
 		863534603281FD45A5E69628 /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
 		8A3B3E84FAB9B47B16EC92DA /* LaunchkeyDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchkeyDriver.swift; sourceTree = "<group>"; };
+		91A39F23D2E9B0FF69B23530 /* MoveDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoveDriver.swift; sourceTree = "<group>"; };
 		A6184528C9A23E194877EED2 /* Controls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Controls.swift; sourceTree = "<group>"; };
 		C91C82E956736FD0AD609FC3 /* MotusXL.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MotusXL.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CA53FFFA1A22CD2E8E1F7D59 /* SynthVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SynthVoice.swift; sourceTree = "<group>"; };
@@ -149,6 +151,7 @@
 				8A3B3E84FAB9B47B16EC92DA /* LaunchkeyDriver.swift */,
 				D6D2870C59C675E974F583EC /* LaunchpadDriver.swift */,
 				F9B2E60D251B65BF33283F09 /* MIDIManager.swift */,
+				91A39F23D2E9B0FF69B23530 /* MoveDriver.swift */,
 			);
 			path = MIDI;
 			sourceTree = "<group>";
@@ -238,6 +241,7 @@
 				514842289C2D8C30C7AEBF78 /* Model.swift in Sources */,
 				190D9B6F941FB97C799D593C /* Motion.swift in Sources */,
 				BD8D13538DFDC4113ECA30A5 /* MotusApp.swift in Sources */,
+				9A2F066B56B7B7A8C1EF7044 /* MoveDriver.swift in Sources */,
 				7AEF96BAE034EE786B7DEA7E /* PadGridView.swift in Sources */,
 				15A2E7F236AD9CB07695CBDC /* PanelView.swift in Sources */,
 				0B6CD32F1683A697E1CD4731 /* PhonePanelView.swift in Sources */,

@@ -97,8 +97,8 @@ struct DockView: View {
             // ---- Center: menu screen when needed, else the track cards ----
             if client.menuOpen || client.overlayActive {
                 DisplayView(image: client.displayImage, tilt: motion.tilt)
-                    .frame(width: (client.launchkeyOn ? 560 : 440) * s,
-                           height: (client.launchkeyOn ? 280 : 220) * s)
+                    .frame(width: (client.encoderSurfaceOn ? 560 : 440) * s,
+                           height: (client.encoderSurfaceOn ? 280 : 220) * s)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 trackCards(song: song, s: s)
@@ -106,7 +106,7 @@ struct DockView: View {
 
             // Launchpad-only rig: the deck carries what nothing covers —
             // the 8 encoders (+ volume) and transport.
-            if !client.launchkeyOn {
+            if !client.encoderSurfaceOn {
                 HStack(spacing: 16 * s) {
                     FunctionButton(id: "play", systemImage: "play.fill", diameter: 40 * s, litColor: .green)
                     FunctionButton(id: "record", systemImage: "circle.fill", diameter: 40 * s, litColor: .red)
@@ -223,7 +223,7 @@ struct DockView: View {
                     }
                     .padding(10 * s)
                     .frame(maxWidth: .infinity,
-                           minHeight: (client.launchkeyOn ? 118 : 88) * s,
+                           minHeight: (client.encoderSurfaceOn ? 118 : 88) * s,
                            alignment: .topLeading)
                     .background(
                         RoundedRectangle(cornerRadius: 12 * s)

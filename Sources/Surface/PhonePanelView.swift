@@ -21,7 +21,7 @@ struct PhonePanelView: View {
         // Launchpad docked: the panel replica retires and the color command
         // deck takes over (it grows knobs/transport until a Launchkey also
         // connects and covers them).
-        if client.launchpadOn {
+        if client.padSurfaceOn {
             DockView()
         } else {
             panelBody
@@ -267,7 +267,7 @@ struct PhonePanelView: View {
                 .position(x: 92 * s, y: 258 * s)
 
             // Transport hides when the Launchkey's Play/Rec cover it.
-            if !client.launchkeyOn {
+            if !client.encoderSurfaceOn {
                 FunctionButton(id: "play", systemImage: "play.fill", diameter: 38 * s, litColor: .green)
                     .position(x: 68 * s, y: 384 * s)
                 FunctionButton(id: "record", systemImage: "circle.fill", diameter: 38 * s, litColor: .red)
@@ -276,7 +276,7 @@ struct PhonePanelView: View {
 
             // ---- Track bars + grid — hidden when a Launchpad covers them:
             // the phone docks into "just a screen" (manual-style big OLED).
-            if client.launchpadOn {
+            if client.padSurfaceOn {
                 RoundedRectangle(cornerRadius: 10 * s)
                     .fill(Color(white: 0.045))
                     .overlay(
@@ -310,7 +310,7 @@ struct PhonePanelView: View {
                 .position(x: 894 * s, y: 36 * s)
 
             // ---- Encoders, 2 rows of 4 — the Launchkey's knobs cover these ----
-            if !client.launchkeyOn {
+            if !client.encoderSurfaceOn {
                 ForEach(0..<8, id: \.self) { index in
                     EncoderView(index: index, diameter: 34 * s, tilt: motion.tilt,
                                 deepShadow: client.themeStyle == 2)

@@ -1,0 +1,418 @@
+import Foundation
+
+/// **Ableton Move as Motus XL's control surface.**
+///
+/// The Move is the instrument Motus XL is modelled on, so this is the closest
+/// thing to a native hardware panel the app will ever get: step row, encoders,
+/// wheel and every transport/modifier button line up one-for-one. The only
+/// mismatch is the grid — the Move is 4×8, the XL is 8×8 — which the pad BANK
+/// resolves (see below).
+///
+/// **Setup: none.** Put the Move into *Ableton Live control mode on the device
+/// itself* and plug USB-C into the iPad. It then enumerates as a class-compliant
+/// MIDI device and — unlike the Novation units — needs **no handshake**: pads and
+/// LEDs answer a cold third-party host immediately. The Move stays 100% stock;
+/// nothing is installed on it.
+///
+/// ⚠️ **Port trap.** The Move exposes FOUR bidirectional ports (`Live Port` /
+/// `User Port` / `External Port` / `Standalone Port`) and **Live + User carry
+/// byte-identical traffic** — claiming both double-drives every control. Claim
+/// exactly one, and claim it by **first speaker**, never by port name: macOS and
+/// iOS name USB MIDI ports differently, and on iPad the pads arrive on the *Live*
+/// port. See `claims(source:)`.
+///
+/// **Wire protocol, all ch 1** (captured on the hardware, cross-checked against
+/// the `charlesvestal/extending-move` wiki page "Addressing Move's UI over MIDI"):
+///   * Pads       — notes **68…99**, 4×8, **note 68 = BOTTOM-left**, row-major.
+///                  Velocity 1–127, plus poly aftertouch (unused here).
+///   * Step row   — notes **16…31**, the 16 buttons under the display.
+///   * Encoders   — CC **71…79** (9), relative two's-complement (1 = +1, 127 = −1).
+///   * Enc touch  — notes **0…8**; wheel touch = note **9**.
+///   * Wheel      — CC **14** relative.
+///   * Buttons    — momentary 127/0, see `B`.
+///
+/// **Feedback:** pads take a **palette HUE INDEX** in the note velocity (NOT
+/// brightness — there are no dim variants, so a faint colour must be sent as OFF);
+/// the step row and the buttons are UI elements whose CC/velocity value is
+/// **BRIGHTNESS on each button's own fixed hue**.
+///
+/// **The OLED is not reachable from the host.** Disassembly of the Move's
+/// `MoveControlModeHandler` shows it parses exactly two SysEx commands and neither
+/// carries pixel data — so unlike the Launchkey there is no screen mirror, and the
+/// Move keeps showing Ableton's own control-mode UI. The XL's screen stays on the
+/// iPad.
+@MainActor
+final class MoveDriver {
+    weak var brain: Brain?
+    let midi: MIDIManager
+    private(set) var connected = false
+
+    init(midi: MIDIManager) { self.midi = midi }
+
+    /// Every Move port carries "move"; the four siblings are told apart by
+    /// `claims(source:)`, not by name.
+    static func matches(_ name: String) -> Bool {
+        name.lowercased().contains("move")
+    }
+
+    private func send(_ bytes: [UInt8]) {
+        // Prefer the User port for output, fall back to whichever Move port
+        // enumerates first (the fallback is MIDIManager's, and uncached).
+        midi.send(bytes, toPortMatchingAll: ["move", "user"])
+    }
+
+    // MARK: - Layout
+
+    private static let padLow: UInt8 = 68, padHigh: UInt8 = 99
+    private static var padRange: ClosedRange<UInt8> { padLow...padHigh }
+    private static let seqRow: ClosedRange<UInt8> = 16...31
+    /// Encoder touch (0…8) + wheel touch (9). Consumed, or a finger resting on
+    /// an encoder sounds a bass note on the selected track.
+    private static let touchNotes: ClosedRange<UInt8> = 0...9
+    private static let encoderCCs: ClosedRange<UInt8> = 71...79
+    private static let wheelCC: UInt8 = 14
+
+    private enum B {
+        static let shift: UInt8 = 49, menu: UInt8 = 50, capture: UInt8 = 52
+        static let down: UInt8 = 54, up: UInt8 = 55, undo: UInt8 = 56
+        static let loop: UInt8 = 58, copy: UInt8 = 60
+        static let left: UInt8 = 62, right: UInt8 = 63
+        static let play: UInt8 = 85, rec: UInt8 = 86, mute: UInt8 = 88
+        static let sampling: UInt8 = 118, delete: UInt8 = 119
+        /// Seen live but unlabelled in the wiki. 40–43 are almost certainly the
+        /// four track buttons and 3 the wheel press — bound on that assumption
+        /// and flagged in `unknownCC` until confirmed on hardware.
+        static let wheelPress: UInt8 = 3
+        static let trackFirst: UInt8 = 40, trackLast: UInt8 = 43
+    }
+
+    private var shiftHeld = false
+
+    // MARK: - Pad bank
+    //
+    // The XL's grid is 8×8 and the Move's is 4×8, so the Move shows FOUR of the
+    // XL's eight rows and the Up/Down arrows page between them. Which half is
+    // showing is not cosmetic — it changes what every pad means:
+    //
+    //   * SESSION — tracks 1–4 (upper) or 5–8 (lower). Columns are the 8 scenes.
+    //   * NOTE    — the melodic grid's upper or lower two octaves.
+    //   * DRUM    — locked to the LOWER bank, because the XL's drum layout only
+    //               ever uses the bottom 4 rows (the top 4 are inert). That makes
+    //               the Move's 32 pads an EXACT match for the drum surface, which
+    //               is the one place the two instruments are identical.
+    //
+    // Row 0 is the TOP row in the XL's pad indexing; Move note 68 is the BOTTOM
+    // -left pad, so the row order inverts on the way across.
+    private static let rows = 4, cols = 8
+
+    /// Index of the XL row shown on the Move's TOP row: 0 = upper half, 4 = lower.
+    private var bankTop = 4
+    private var effectiveBankTop: Int { (brain?.drumPadLayout ?? false) ? 4 : bankTop }
+
+    private func setBank(_ top: Int) {
+        let clamped = max(0, min(4, top))
+        guard clamped != bankTop else { return }
+        bankTop = clamped
+        lastPad.removeAll()      // every pad's meaning changed — force a repaint
+        brain?.showOverlay("PAD BANK", clamped == 0 ? 1 : 0.5,
+                           clamped == 0 ? "ROWS 1-4" : "ROWS 5-8")
+        refresh()
+    }
+
+    /// Move pad note → the XL's 0…63 pad index, or nil if it isn't a pad.
+    private func padIndex(_ note: UInt8) -> Int? {
+        guard Self.padRange.contains(note) else { return nil }
+        let offset = Int(note - Self.padLow)
+        let rowFromBottom = offset / Self.cols, col = offset % Self.cols
+        let xlRow = effectiveBankTop + (Self.rows - 1 - rowFromBottom)
+        return xlRow * 8 + col
+    }
+
+    /// Inverse of `padIndex` — nil when that XL row isn't in the showing bank.
+    private func note(forPad index: Int) -> UInt8? {
+        let xlRow = index / 8, col = index % 8
+        let rowInBank = xlRow - effectiveBankTop
+        guard (0..<Self.rows).contains(rowInBank) else { return nil }
+        let rowFromBottom = Self.rows - 1 - rowInBank
+        return Self.padLow + UInt8(rowFromBottom * Self.cols + col)
+    }
+
+    // MARK: - Port claiming
+    //
+    // Live + User emit identical traffic, so exactly one port may drive the app.
+    // Matching on the NAME is not portable (iOS and macOS name USB MIDI ports
+    // differently), so the first Move port to actually say something wins.
+    private var claimedSource: String?
+
+    func claims(source: String) -> Bool {
+        if let claimed = claimedSource { return claimed == source }
+        claimedSource = source
+        return true
+    }
+
+    // MARK: - Connect
+
+    func connectIfPresent() {
+        let present = midi.sourceNames.contains { Self.matches($0) }
+        if present {
+            if !connected {
+                connected = true
+                claimedSource = nil          // replug may enumerate ports in a new order
+                lastPad.removeAll(); lastCC.removeAll()
+                brain?.surfaceChanged("MOVE", connected: true)
+                bootSplash()
+            }
+            refresh()
+        } else if connected {
+            brain?.releaseModifiers()        // unplug mid-hold must not strand state
+            connected = false
+            claimedSource = nil
+            shiftHeld = false
+            lastPad.removeAll(); lastCC.removeAll()
+            brain?.surfaceChanged("MOVE", connected: false)
+        }
+    }
+
+    /// Sweep the grid once so a successful connection is visible rather than
+    /// inferred (the Move gives no other connect feedback — there is no
+    /// handshake and its screen is not ours to write).
+    private func bootSplash() {
+        for i in 0..<32 { send([0x90, Self.padLow + UInt8(i), 41]) }   // 41 = white
+        lastPad.removeAll()
+    }
+
+    func powerDark() {
+        guard connected else { return }
+        for n in Self.padLow...Self.padHigh { send([0x90, n, 0]) }
+        for n in Self.seqRow { send([0x90, n, 0]) }
+        for cc in Self.buttonCCs { send([0xB0, cc, 0]) }
+        lastPad.removeAll(); lastCC.removeAll()
+    }
+
+    // MARK: - Input
+
+    func handle(_ message: MIDIMessage, source: String) {
+        guard connected, claims(source: source), let brain, brain.poweredOn else { return }
+        switch message {
+        case let .noteOn(note, velocity, ch) where ch == 0:
+            if Self.touchNotes.contains(note) {
+                if note == 9 { brain.wheelTouch(down: velocity > 0) }
+                else { brain.encoderTouch(Int(note), down: velocity > 0) }
+                return
+            }
+            if Self.seqRow.contains(note) { brain.step(Int(note - Self.seqRow.lowerBound), down: true); return }
+            if let idx = padIndex(note) { brain.pad(idx, down: true, velocity: max(1, Int(velocity))) }
+        case let .noteOff(note, ch) where ch == 0:
+            if Self.touchNotes.contains(note) {
+                if note == 9 { brain.wheelTouch(down: false) }
+                else { brain.encoderTouch(Int(note), down: false) }
+                return
+            }
+            if Self.seqRow.contains(note) { brain.step(Int(note - Self.seqRow.lowerBound), down: false); return }
+            if let idx = padIndex(note) { brain.pad(idx, down: false) }
+        case let .controlChange(cc, value, ch) where ch == 0:
+            handleCC(cc, value)
+        default:
+            break
+        }
+    }
+
+    private func handleCC(_ cc: UInt8, _ value: UInt8) {
+        guard let brain else { return }
+
+        // Relative controls first — their value is a delta, not a button state.
+        if cc == Self.wheelCC {
+            let d = Self.decodeRelative(value)
+            if d != 0 { brain.wheel(delta: d) }
+            return
+        }
+        if Self.encoderCCs.contains(cc) {
+            let d = Self.decodeRelative(value)
+            guard d != 0 else { return }
+            let index = Int(cc - Self.encoderCCs.lowerBound)
+            // 9 encoders, and the XL's deck is 8 params + volume — the ninth
+            // (the Move's own volume knob position) drives the volume encoder.
+            if index == 8 { brain.volume(delta: d) } else { brain.encoder(index, delta: d) }
+            return
+        }
+
+        let down = value > 0
+
+        // Track buttons: the Move has four, the XL has eight tracks — Shift
+        // reaches the upper half.
+        if (B.trackFirst...B.trackLast).contains(cc) {
+            guard down else { return }
+            let t = Int(cc - B.trackFirst) + (shiftHeld ? 4 : 0)
+            brain.button("track\(t + 1)", down: true)
+            brain.button("track\(t + 1)", down: false)
+            return
+        }
+
+        switch cc {
+        case B.shift:
+            shiftHeld = down
+            brain.button("shift", down: down)
+        case B.play:     brain.button("play", down: down)
+        case B.rec:      brain.button("record", down: down)
+        case B.loop:     brain.button("loop", down: down)
+        case B.mute:     brain.button("mute", down: down)
+        case B.copy:     brain.button("copy", down: down)
+        case B.delete:   brain.button("delete", down: down)
+        case B.undo:     brain.button("undo", down: down)
+        case B.capture:  brain.button("capture", down: down)
+        case B.sampling: brain.button("sample", down: down)
+        case B.left:     brain.button("left", down: down)
+        case B.right:    brain.button("right", down: down)
+        // Up/Down page the pad bank; under Shift they are the XL's −/+ (octave
+        // on a synth track, kit page on a drum track).
+        case B.up:
+            if shiftHeld { brain.button("plus", down: down) }
+            else if down { setBank(0) }
+        case B.down:
+            if shiftHeld { brain.button("minus", down: down) }
+            else if down { setBank(4) }
+        // Menu is the mode key: tap cycles session/note (and HOLD previews the
+        // other mode, which the Brain handles off the same press); Shift+Menu is
+        // Back, since the Move has no separate Back in the published table.
+        case B.menu:
+            brain.button(shiftHeld ? "back" : "note", down: down)
+        case B.wheelPress:
+            if down { brain.button("wheelPress", down: true); brain.button("wheelPress", down: false) }
+        default:
+            unknownCC(cc, value)
+        }
+    }
+
+    /// Surface any button that isn't in the published table, so an unlabelled
+    /// control can be identified in one hardware session instead of a guess.
+    /// (CC 3 and 40–43 are already bound on assumption; anything else lands here.)
+    private var lastUnknown: (cc: UInt8, at: Date)?
+    private func unknownCC(_ cc: UInt8, _ value: UInt8) {
+        guard value > 0 else { return }
+        if let last = lastUnknown, last.cc == cc, Date().timeIntervalSince(last.at) < 1.5 { return }
+        lastUnknown = (cc, Date())
+        brain?.showOverlay("MOVE", 0, "UNMAPPED CC \(cc)")
+    }
+
+    /// Relative two's-complement: 1…63 clockwise, 127…65 counter-clockwise.
+    static func decodeRelative(_ value: UInt8) -> Int {
+        if value == 0 || value == 64 { return 0 }
+        return value < 64 ? Int(value) : Int(value) - 128
+    }
+
+    // MARK: - Feedback
+
+    private var lastPad: [UInt8: UInt8] = [:]
+    private var lastCC: [UInt8: UInt8] = [:]
+
+    private static let buttonCCs: [UInt8] = [
+        B.shift, B.menu, B.capture, B.down, B.up, B.undo, B.loop, B.copy,
+        B.left, B.right, B.play, B.rec, B.mute, B.sampling, B.delete,
+        B.trackFirst, B.trackFirst + 1, B.trackFirst + 2, B.trackLast,
+    ]
+
+    func refresh() {
+        guard connected, let brain, brain.poweredOn else { return }
+
+        // Pads — hue index from the XL's own frame.
+        for i in 0..<64 {
+            guard let n = note(forPad: i) else { continue }
+            let rgb = brain.noteColors[Brain.padNote(i)] ?? .zero
+            light(n, Self.colorIndex(for: rgb))
+        }
+        // Step row — a UI element, so BRIGHTNESS on its own fixed hue. This
+        // reads correctly without the pad palette: bright = playhead/selected,
+        // mid = a note, dark = empty.
+        for i in 0..<16 {
+            let rgb = brain.noteColors[Brain.stepNote(i)] ?? .zero
+            light(Self.seqRow.lowerBound + UInt8(i), Self.brightness(rgb))
+        }
+        // Buttons — the Brain already publishes 0…127 levels for its own panel.
+        func level(_ id: String) -> UInt8 {
+            UInt8(max(0, min(127, brain.ccLeds[Brain.buttonCC[id] ?? -1] ?? 0)))
+        }
+        setCC(B.play, level("play"))
+        setCC(B.rec, level("record"))
+        setCC(B.loop, level("loop"))
+        setCC(B.mute, level("mute"))
+        setCC(B.copy, level("copy"))
+        setCC(B.delete, level("delete"))
+        setCC(B.undo, level("undo"))
+        setCC(B.capture, level("capture"))
+        setCC(B.sampling, level("sample"))
+        setCC(B.shift, level("shift"))
+        setCC(B.left, level("left"))
+        setCC(B.right, level("right"))
+        setCC(B.menu, level("note"))
+        // Up/Down carry the BANK, not the XL's ±: bright on the half that is
+        // showing, so the grid's meaning is readable off the surface. Locked
+        // (drum layout) dims both, since paging does nothing there.
+        let locked = brain.drumPadLayout
+        setCC(B.up, locked ? 8 : (effectiveBankTop == 0 ? 127 : 24))
+        setCC(B.down, locked ? 8 : (effectiveBankTop == 4 ? 127 : 24))
+        // Track buttons follow the bank, so the four lit buttons are always the
+        // four tracks whose clips are on the grid.
+        for i in 0..<4 {
+            let t = effectiveBankTop + i
+            let rgb = brain.noteColors[Brain.trackNotes[t]] ?? .zero
+            setCC(B.trackFirst + UInt8(i), Self.brightness(rgb))
+        }
+    }
+
+    private func light(_ note: UInt8, _ velocity: UInt8) {
+        if lastPad[note] != velocity { send([0x90, note, velocity]); lastPad[note] = velocity }
+    }
+
+    private func setCC(_ cc: UInt8, _ value: UInt8) {
+        if lastCC[cc] != value { send([0xB0, cc, value]); lastCC[cc] = value }
+    }
+
+    /// Perceived luminance → a 0…127 brightness for the UI-element LEDs.
+    private static func brightness(_ c: SIMD3<Double>) -> UInt8 {
+        let l = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
+        return UInt8(max(0, min(127, l * 127)))
+    }
+
+    /// The Move's pad palette. The velocity byte is a **hue index, not a
+    /// brightness** — Ableton publish no table, so these were measured on the
+    /// hardware by lighting all 32 pads with velocities 1, 5, 9 … 125 and reading
+    /// the result off. The 33–61 band is mostly whites/pastels, 97–125 blues and
+    /// purples. Eyeballed sRGB approximations: good for nearest-match, not
+    /// authoritative.
+    private static let palette: [(idx: UInt8, r: Double, g: Double, b: Double)] = [
+        (1,   255,  40,  60),   // crimson
+        (5,   255, 130, 100),   // salmon
+        (9,   200, 220,  60),   // yellow-green
+        (13,  140, 235, 160),   // mint
+        (17,   60, 120, 255),   // blue
+        (21,   70, 170, 255),   // azure
+        (25,  255,  40, 140),   // magenta
+        (29,  255, 170,  30),   // amber
+        (41,  245, 240, 230),   // white (warm — reads cream on the pads)
+        (69,  240, 110,  30),   // orange
+        (85,   90, 210, 110),   // green
+        (93,   60, 220, 210),   // teal
+        (109, 170,  90, 230),   // purple
+        (125,  40,  90, 255),   // vivid blue
+    ]
+
+    /// Nearest palette hue for one of the XL's 0…1 RGB pad colours.
+    ///
+    /// Near-black maps to OFF: the palette has **no dim variants**, so a colour
+    /// the XL renders as a faint hint (an unlit-but-playable cell, a pre-loop
+    /// bar) would otherwise light at full intensity and swamp the real content.
+    /// That is also why the XL's brightness-encoded states can't be mirrored
+    /// literally here — only hue survives the trip.
+    static func colorIndex(for c: SIMD3<Double>) -> UInt8 {
+        let peak = max(c.x, max(c.y, c.z))
+        guard peak >= 0.08 else { return 0 }
+        let (r, g, b) = (c.x * 255, c.y * 255, c.z * 255)
+        var best: UInt8 = 41, bestD = Double.greatestFiniteMagnitude
+        for p in palette {
+            // Luminance-weighted so greys land on white instead of a random hue.
+            let d = 2 * (p.r - r) * (p.r - r) + 4 * (p.g - g) * (p.g - g) + 3 * (p.b - b) * (p.b - b)
+            if d < bestD { bestD = d; best = p.idx }
+        }
+        return best
+    }
+}

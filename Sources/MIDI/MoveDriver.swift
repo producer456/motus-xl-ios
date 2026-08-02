@@ -323,14 +323,26 @@ final class MoveDriver {
         B.trackFirst, B.trackFirst + 1, B.trackFirst + 2, B.trackLast,
     ]
 
+    private var wasSweeping = false
+
     func refresh() {
         guard connected, let brain, brain.poweredOn else { return }
 
-        // Pads — hue index from the XL's own frame.
-        for i in 0..<64 {
-            guard let n = note(forPad: i) else { continue }
-            let rgb = brain.noteColors[Brain.padNote(i)] ?? .zero
-            light(n, Self.colorIndex(for: rgb))
+        // Setup → MOVE PAL hands the grid to the palette probe (see below).
+        let sweep = brain.movePaletteSweep
+        if wasSweeping != (sweep != nil) {
+            wasSweeping = sweep != nil
+            lastPad.removeAll()          // the grid's meaning changed entirely
+        }
+        if let base = sweep {
+            paletteSweep(base: base)
+        } else {
+            // Pads — hue index from the XL's own frame.
+            for i in 0..<64 {
+                guard let n = note(forPad: i) else { continue }
+                let rgb = brain.noteColors[Brain.padNote(i)] ?? .zero
+                light(n, Self.colorIndex(for: rgb))
+            }
         }
         // Step row — a UI element, so BRIGHTNESS on its own fixed hue. This
         // reads correctly without the pad palette: bright = playhead/selected,
@@ -345,14 +357,62 @@ final class MoveDriver {
         // source of truth for both (the on-screen FunctionButton reads it too),
         // which is what keeps them from drifting apart.
         for (cc, id) in Self.ledMirror {
-            setCC(cc, UInt8(max(0, min(127, brain.ccLeds[Brain.buttonCC[id] ?? -1] ?? 0))))
+            setCC(cc, Self.buttonLevel(brain.ccLeds[Brain.buttonCC[id] ?? -1] ?? 0))
         }
         // Track buttons follow the bank, so the four lit buttons are always the
         // four tracks whose clips are on the grid.
+        // Track buttons — the four vertical buttons left of the grid. Unlike the
+        // transport row these are RGB on the real instrument (they carry the
+        // track's colour), so they take a palette HUE INDEX like a pad, not a
+        // brightness. Sending a brightness here left them dark.
+        //
+        // Hue can't also encode selection, so the selected track goes WHITE —
+        // the XL's own convention for "this is the one you're editing".
         for i in 0..<4 {
             let t = effectiveBankTop + i
-            let rgb = brain.noteColors[Brain.trackNotes[t]] ?? .zero
-            setCC(B.trackFirst + UInt8(i), Self.brightness(rgb))
+            let selected = t == brain.songInfo.selectedTrack
+            let rgb = Brain.trackColors[t]
+            setCC(B.trackFirst + UInt8(i), selected ? 41 : Self.colorIndex(for: rgb))
+        }
+    }
+
+    /// Panel LED level → Move button brightness.
+    ///
+    /// A button on the Move should **never go dark while it does something** —
+    /// an unlit button reads as "this control is dead", and on a surface with no
+    /// screen of its own that is the only thing telling you the panel is live.
+    /// The XL's own levels bottom out around 8–24, which is a barely-visible
+    /// hint on screen but reads as OFF on the hardware, so the floor is lifted
+    /// and the range quantised to three steps that are unmistakable at a glance:
+    /// resting glow → available → in use.
+    private static func buttonLevel(_ panel: Int) -> UInt8 {
+        switch panel {
+        case ..<30: return 26     // lit, at rest
+        case ..<80: return 70     // this would do something right now
+        default:    return 127    // held / playing / armed / active
+        }
+    }
+
+    // MARK: - Palette probe
+    //
+    // The pad palette above was decoded by sampling only every 4th velocity
+    // (1, 5, 9 … 125), which leaves **96 of the 128 indices never looked at** —
+    // and the unsampled 33–61 band is where the pastels live, which is exactly
+    // what the XL's track colours are. So the nearest match for a pastel is
+    // currently a saturated hue or white, and the grid reads wrong.
+    //
+    // Setup → MOVE PAL lights the 32 pads with 32 CONSECUTIVE indices (the wheel
+    // steps the base through 0/32/64/96, covering all 128) so the real colours
+    // can be read off the hardware and the table filled in properly. Pads run in
+    // reading order — base+0 at TOP-left — so a photograph maps straight onto
+    // the numbers.
+
+    private func paletteSweep(base: Int) {
+        for i in 0..<32 {
+            let rowFromTop = i / Self.cols, col = i % Self.cols
+            let n = Self.padLow + UInt8((Self.rows - 1 - rowFromTop) * Self.cols + col)
+            let idx = base + i
+            light(n, idx <= 127 ? UInt8(idx) : 0)
         }
     }
 
@@ -393,19 +453,35 @@ final class MoveDriver {
         (125,  40,  90, 255),   // vivid blue
     ]
 
+    /// The palette normalised to full brightness — see `colorIndex`.
+    private static let normalizedPalette: [(idx: UInt8, r: Double, g: Double, b: Double)] =
+        palette.map { p in
+            let s = 255.0 / max(p.r, max(p.g, p.b))
+            return (p.idx, p.r * s, p.g * s, p.b * s)
+        }
+
     /// Nearest palette hue for one of the XL's 0…1 RGB pad colours.
     ///
-    /// Near-black maps to OFF: the palette has **no dim variants**, so a colour
-    /// the XL renders as a faint hint (an unlit-but-playable cell, a pre-loop
-    /// bar) would otherwise light at full intensity and swamp the real content.
-    /// That is also why the XL's brightness-encoded states can't be mirrored
-    /// literally here — only hue survives the trip.
+    /// **Brightness is normalised away before matching, and that is the whole
+    /// trick.** The XL encodes a great deal of meaning in brightness — an
+    /// unselected track is its colour at 0.35, a soft step at 0.55, a pre-loop
+    /// bar dimmer still — but the Move's palette is hue-only with no dim
+    /// variants. Matching the dimmed RGB *directly* against a table of full
+    /// -brightness colours is a category error: every dimmed colour sits near
+    /// black, where the distances between candidate hues collapse, so it lands
+    /// on an essentially arbitrary entry. Scaling both sides up so their peak
+    /// channel is 255 compares the ratio between the channels — the hue and
+    /// saturation, which is exactly what the palette can express.
+    ///
+    /// Near-black still maps to OFF: a colour the XL draws as a faint hint would
+    /// otherwise light at full intensity and swamp the real content.
     static func colorIndex(for c: SIMD3<Double>) -> UInt8 {
         let peak = max(c.x, max(c.y, c.z))
-        guard peak >= 0.08 else { return 0 }
-        let (r, g, b) = (c.x * 255, c.y * 255, c.z * 255)
+        guard peak >= 0.05 else { return 0 }
+        let s = 255.0 / peak
+        let (r, g, b) = (c.x * s, c.y * s, c.z * s)
         var best: UInt8 = 41, bestD = Double.greatestFiniteMagnitude
-        for p in palette {
+        for p in normalizedPalette {
             // Luminance-weighted so greys land on white instead of a random hue.
             let d = 2 * (p.r - r) * (p.r - r) + 4 * (p.g - g) * (p.g - g) + 3 * (p.b - b) * (p.b - b)
             if d < bestD { bestD = d; best = p.idx }
